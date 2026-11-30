@@ -303,6 +303,25 @@ class Box:
         return False
 
 
+def test_reply_writer_reads_a_second_inbox_thread_in_the_main_name(store):
+    """They wrote 'Hi Parth' to the second inbox; the reply-writer (always the main sender) must not think they
+    got the name wrong. Threads on the main inbox are left alone."""
+    a, b = Box("yash@studio.example", "Yash"), Box("parth@studio.example", "Parth")
+    pool = MailboxPool(store, [a, b])
+    pool.primary_cap = 2
+    pool.fetch_recent()                                       # both inboxes readable: the new one has the most room
+    on_b = pool.send("x@lead.example", "hi", "hey, quick one\n\nYash")
+    assert len(b.sent) == 1
+    w = worker(store, t=pool)
+    their = {"in_reply_to": on_b, "references": on_b}
+    assert w.as_main_sender("Us: hey, quick one\n\nYash\n\nThem: Hi Parth, thanks for reaching out", their) == \
+        "Us: hey, quick one\n\nYash\n\nThem: Hi Yash, thanks for reaching out"
+    on_a = a.send("y@lead.example", "hi", "hey")
+    pool.store.kv_set(pool._key(on_a.strip("<>")), a.address)
+    assert w.as_main_sender("Them: Hi Parth", {"in_reply_to": on_a, "references": ""}) == "Them: Hi Parth"
+    assert w.as_main_sender("Them: Hi Parth", {"in_reply_to": "", "references": ""}) == "Them: Hi Parth"
+
+
 def test_threads_stay_in_their_inbox_and_new_ones_go_where_there_is_room(store):
     a, b = Box("yash@studio.example", "Yash"), Box("parth@studio.example", "Parth")
     pool = MailboxPool(store, [a, b])

@@ -139,6 +139,53 @@ def is_bounce_sender(addr: str) -> bool:
     return any(local.startswith(b) for b in BOUNCE_SENDERS)
 
 
+# Someone writing in another language gets no meeting link and no push for a call, and every answer waits for you
+# (2026-11-18: a founder who only wrote in Russian got translated replies pushing calls, then dropped out).
+_SCRIPTS = (("Russian/Ukrainian", r"[Ѐ-ӿ]"), ("Hindi", r"[ऀ-ॿ]"), ("Arabic", r"[؀-ۿ]"),
+            ("Chinese/Japanese", r"[぀-ヿ㐀-鿿]"), ("Korean", r"[가-힯]"),
+            ("Greek", r"[Ͱ-Ͽ]"), ("Hebrew", r"[֐-׿]"), ("Thai", r"[฀-๿]"))
+_LANG_NAMES = (r"russian|ukrainian|spanish|portuguese|german|french|italian|polish|turkish|arabic|chinese|mandarin|"
+               r"japanese|korean|hindi|dutch|hebrew")
+_ONLY_LANG = re.compile(rf"\b(?:only|just)\b[^.!?\n]{{0,40}}\b({_LANG_NAMES})\b|"
+                        rf"\b(?:speak|communicate|write|talk)s?\s+(?:only\s+)?in\s+({_LANG_NAMES})\b", re.I)
+_EN_WORDS = set("the and you your is are to for we it this that thanks thank not have with of in on our can will "
+                "would be what how".split())
+_OTHER_WORDS = set("de la que el los las por para con una es está não você obrigado und der die das nicht ich wir sie "
+                   "ist le les et est je vous nous pas pour avec merci gracias danke bonjour hola olá grazie sono het "
+                   "een niet".split())
+_MEETING_URL = re.compile(r"https?://\S*(?:meet\.google\.com|meet\.jit\.si|zoom\.us|calendly\.com|cal\.com|"
+                          r"teams\.microsoft\.com|whereby\.com|tidycal\.com|savvycal\.com)\S*", re.I)
+
+
+def foreign_language(text: str) -> str:
+    """'' when a message reads as English (or is too short to tell), else a short name for its language."""
+    text = text or ""
+    said = _ONLY_LANG.search(text)
+    if said:
+        return (said.group(1) or said.group(2)).title()
+    letters = re.findall(r"[^\W\d_]", text)
+    if len(letters) >= 4:
+        for name, pattern in _SCRIPTS:
+            if len(re.findall(pattern, text)) / len(letters) >= 0.3:
+                return name
+    words = re.findall(r"[a-záéíóúãõçàèâêôüöäß]+", text.lower())
+    english, other = sum(w in _EN_WORDS for w in words), sum(w in _OTHER_WORDS for w in words)
+    return "a language other than English" if other >= 2 and other > english else ""
+
+
+def without_meeting(decision: Dict[str, Any]) -> Dict[str, Any]:
+    """The same answer with no meeting booked, no invite and no meeting or booking link in the text."""
+    out = {**decision, "meeting": "", "meeting_link": ""}
+    fixed = [l for l in (get_secret("MEETING_LINK", ""), get_secret("BOOKING_LINK", "")) if l]
+    for key in ("reply", "draft"):
+        if out.get(key):
+            text = _MEETING_URL.sub("", out[key])
+            for link in fixed:
+                text = text.replace(link, "")
+            out[key] = re.sub(r"[ \t]+(\n|$)", r"\1", re.sub(r"[ \t]{2,}", " ", text)).strip()
+    return out
+
+
 def is_delay_notice(mail: Dict[str, Any]) -> bool:
     """A 'still trying to deliver' warning, not a failure. The server retries for days and a real failure arrives
     as its own report, so counting a delay as a bounce wrongly holds the sending limit down."""
@@ -1112,6 +1159,23 @@ class EmailWorker:
             " AND json_extract(payload, '$.channel')='email' AND json_extract(payload, '$.message_id') IS NOT NULL")
         return {str(mid).strip("<> ").lower(): lead_id for lead_id, mid in rows if mid}
 
+    def as_main_sender(self, transcript: str, mail: Dict[str, Any]) -> str:
+        """A thread on a second inbox goes out signed with that inbox's name (the pool swaps it in at send time),
+        but the reply-writer always writes as the main sender. So 'Hi Parth' reads as 'Hi Yash' to it; otherwise
+        it apologises for a name mix-up that never happened (seen 2026-11-26)."""
+        pool = self.transport
+        find, primary = getattr(pool, "box_for_thread", None), getattr(pool, "primary", None)
+        if not callable(find) or primary is None:
+            return transcript
+        box = find(mail.get("in_reply_to", ""), mail.get("references", ""))
+        if box is None or box is primary:
+            return transcript
+        mine = (getattr(primary, "from_name", "") or "").split(" ")[0]
+        theirs = (getattr(box, "from_name", "") or "").split(" ")[0]
+        if not mine or not theirs or mine.lower() == theirs.lower():
+            return transcript
+        return re.sub(rf"\b{re.escape(theirs)}\b", mine, transcript, flags=re.I)
+
     def lead_for_mail(self, mail: Dict[str, Any], ours: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
         """Who is this from? Same address; else a reply in one of our threads; else the same company domain."""
         lead = self.store.find_lead_by_contact(contact_key("email", mail.get("from", "")))
@@ -1220,7 +1284,13 @@ class EmailWorker:
                                    f"“{' '.join(text.split())[:600]}”\n(to hand it back: auto {lead['id']})", "red")
                 handled += 1
                 continue
-            transcript = self.transcript_for(lead["id"], text)
+            earlier = [(e.get("payload") or {}).get("text", "") for e in self.store.lead_events(lead["id"])
+                       if e["type"] == "message_in"]
+            language = next((name for name in map(foreign_language, [text] + earlier) if name), "")
+            transcript = self.as_main_sender(self.transcript_for(lead["id"], text), mail)
+            if language:
+                transcript += (f"\n\n(Note: they write in {language}. Don't offer or book a call and don't include "
+                               "any meeting link: keep the conversation in writing.)")
             decision = self.closer.decide(transcript, lead_id=lead["id"], channel="email")
             if not decision.get("reply") and not decision.get("held") \
                     and decision.get("intent") not in ("stop", "not_interested"):
@@ -1229,6 +1299,8 @@ class EmailWorker:
                                            lead_id=lead["id"], channel="email")
                 if retry.get("reply"):
                     decision = retry
+            if language:
+                decision = without_meeting(decision)
             # logs message_in, REPLIED/DNC; the alert below replaces the closer's own (one message per reply)
             self.closer.apply_outcome(lead, text, decision, alert=False)
             reply = decision["reply"]
@@ -1237,13 +1309,15 @@ class EmailWorker:
             draft_buttons = None
             if reply and RuntimeControl().is_dry_run:
                 outcome = f"[dry run] would answer:\n{reply}"
-            elif reply and not self.auto_reply:
-                # Auto-replies paused: you approve every answer. One tap sends the draft in the thread.
+            elif reply and (not self.auto_reply or language):
+                # Auto-replies paused (or they write in another language): you approve every answer.
+                # One tap sends the draft in the thread.
                 self.store.log_event(lead["id"], "reply_draft", {
                     "text": reply, "to": mail["from"], "subject": subject, "in_reply_to": mail["message_id"],
                     "references": mail["references"], "meeting": decision.get("meeting", ""),
                     "meeting_link": decision.get("meeting_link", ""), "intent": decision.get("intent")}, actor="closer")
-                outcome = f"DRAFT, not sent (auto-replies are paused):\n{reply}"
+                outcome = (f"DRAFT, not sent: they write in {language}, so no meeting link or call push, and it waits "
+                           f"for you:\n{reply}") if language else f"DRAFT, not sent (auto-replies are paused):\n{reply}"
                 if re.search(r"\bdemos?\b", f"{text} {reply}", re.I):
                     outcome += f"\n\n🛠️ To build their free demo now, send: demo {lead['id']}"
                 if (lead.get("data") or {}).get("track") == "ai_check" \

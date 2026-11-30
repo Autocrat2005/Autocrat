@@ -130,6 +130,40 @@ def test_reply_is_answered_in_thread(store):
     assert t.seen == ["7"]
 
 
+def test_other_languages_get_no_meeting_link_and_wait_for_you(store, monkeypatch):
+    """A prospect writing in another language: no invite, no meeting link, nothing sent without you."""
+    monkeypatch.setenv("MEETING_LINK", "https://meet.google.com/abc-defg-hij")
+    RuntimeControl().set_run_mode("live", actor="test")
+    lead, _ = staged_email_lead(store)
+    inbox = [{"uid": "7", "from": "broker@agency.ae", "subject": "Re: quick one", "message_id": "<their@x>",
+              "references": "", "body": "мне удобнее после 14 дня по Киеву"}]
+    t = FakeTransport(inbox)
+    w = make_worker(store, t, {"reply": "great, thursday 16:00 works. here's the link: https://meet.google.com/abc-defg-hij",
+                               "intent": "call", "hot": True, "meeting": "2026-12-03T16:00",
+                               "meeting_link": "https://meet.google.com/abc-defg-hij"})
+    assert w.auto_reply
+    assert w.handle_replies() == 1
+    assert t.sent == []                                                    # held even with auto-replies on
+    draft = [e for e in store.lead_events(lead["id"]) if e["type"] == "reply_draft"][-1]["payload"]
+    assert not draft["meeting"] and not draft["meeting_link"] and "meet.google" not in draft["text"]
+    assert draft["text"] == "great, thursday 16:00 works. here's the link:"
+    transcript, _ = w.closer.calls[0]
+    assert "Russian/Ukrainian" in transcript and "meeting link" in transcript
+    assert "Russian/Ukrainian" in w.alerts.items[-1][1]
+
+
+def test_which_messages_count_as_another_language():
+    from nexus.integrations.email_channel import foreign_language
+    assert foreign_language("напишите мне в телегам и обсудим") == "Russian/Ukrainian"
+    assert foreign_language("We can meet and chat on this topic. Only I communicate in Russian") == "Russian"
+    assert foreign_language("Hola, gracias por el mensaje, no estamos interesados") == "a language other than English"
+    assert foreign_language("Merci pour le message, je vous réponds la semaine prochaine") == "a language other than English"
+    for english in ("No", "nah im good", "hi thanks, but this is already handled by my system.",
+                    "Hey, I m OOO this week, will get back to you on this next week.",
+                    "we sell mostly in the US and de-risk launches with a waitlist"):
+        assert foreign_language(english) == "", english
+
+
 def test_unknown_senders_left_unread_and_stop_means_dnc(store):
     RuntimeControl().set_run_mode("live", actor="test")
     staged_email_lead(store)
