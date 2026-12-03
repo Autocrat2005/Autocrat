@@ -152,6 +152,35 @@ def test_other_languages_get_no_meeting_link_and_wait_for_you(store, monkeypatch
     assert "Russian/Ukrainian" in w.alerts.items[-1][1]
 
 
+def test_their_own_booking_link_goes_to_you_not_our_times(store):
+    """'Grab a slot here <link>': the link reaches you to book, the reply-writer is told not to offer its own times,
+    and nothing goes out on its own."""
+    RuntimeControl().set_run_mode("live", actor="test")
+    lead, _ = staged_email_lead(store)
+    link = "https://trail.vendor.example/api/t/c/usr_1/tsk_2/enc_3"
+    inbox = [{"uid": "8", "from": "broker@agency.ae", "subject": "Re: quick one", "message_id": "<their2@x>",
+              "references": "", "body": f"Thanks a lot for reaching out! Let's discuss over a call, feel free to grab "
+                                      f"a slot here <{link}> . Best"}]
+    t = FakeTransport(inbox)
+    w = make_worker(store, t, {"reply": "the link looks automated, does thu 9:00 or fri 12:00 work?", "intent": "call",
+                               "hot": True, "meeting": "2026-12-03T09:00", "meeting_link": "https://meet.jit.si/x"})
+    assert w.handle_replies() == 1
+    assert t.sent == []
+    draft = [e for e in store.lead_events(lead["id"]) if e["type"] == "reply_draft"][-1]["payload"]
+    assert not draft["meeting"] and not draft["meeting_link"]
+    assert "their own booking link" in w.closer.calls[0][0]
+    alert = w.alerts.items[-1][1]
+    assert link in alert and "book a slot yourself" in alert
+
+
+def test_spotting_a_booking_link():
+    from nexus.integrations.email_channel import their_booking_link
+    assert their_booking_link("happy to chat: https://calendly.com/maria/30min") == "https://calendly.com/maria/30min"
+    assert their_booking_link("Book a time that suits you here: https://go.vendor.example/x.") == "https://go.vendor.example/x"
+    assert their_booking_link("our docs are at https://vendor.example/docs, have a look") == ""
+    assert their_booking_link("sounds good, what time works for a call?") == ""
+
+
 def test_which_messages_count_as_another_language():
     from nexus.integrations.email_channel import foreign_language
     assert foreign_language("напишите мне в телегам и обсудим") == "Russian/Ukrainian"

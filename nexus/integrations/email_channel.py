@@ -173,6 +173,21 @@ def foreign_language(text: str) -> str:
     return "a language other than English" if other >= 2 and other > english else ""
 
 
+_BOOKING_SITES = re.compile(r"calendly\.com|cal\.com|savvycal\.com|tidycal\.com|zcal\.co|meetings\.hubspot\.com|"
+                            r"hubspot\.com/meetings|calendar\.app\.google|calendar\.google\.com/calendar/appointments|"
+                            r"outlook\.office\.com/bookwithme|youcanbook\.me|acuityscheduling\.com|chilipiper\.com", re.I)
+_BOOKING_WORDS = re.compile(r"\b(?:grab|book|pick|choose|select|find|schedule|reserve)\b[^.!?\n]{0,30}"
+                            r"\b(?:slot|time|call|meeting|spot|demo)\b|\b(?:calendar|booking|scheduling) link\b", re.I)
+
+
+def their_booking_link(text: str) -> str:
+    """The prospect's own scheduling link, if they sent one ('grab a slot here <link>'), else ''.
+    The reply-writer once called such a link 'an automated reply' and proposed its own times instead (2026-12-03)."""
+    urls = [u.rstrip(".,;") for u in re.findall(r"https?://[^\s<>\"')\]]+", text or "")]
+    known = next((u for u in urls if _BOOKING_SITES.search(u)), "")
+    return known or (urls[0] if urls and _BOOKING_WORDS.search(text or "") else "")
+
+
 def without_meeting(decision: Dict[str, Any]) -> Dict[str, Any]:
     """The same answer with no meeting booked, no invite and no meeting or booking link in the text."""
     out = {**decision, "meeting": "", "meeting_link": ""}
@@ -1287,10 +1302,15 @@ class EmailWorker:
             earlier = [(e.get("payload") or {}).get("text", "") for e in self.store.lead_events(lead["id"])
                        if e["type"] == "message_in"]
             language = next((name for name in map(foreign_language, [text] + earlier) if name), "")
+            booking = their_booking_link(text)
             transcript = self.as_main_sender(self.transcript_for(lead["id"], text), mail)
             if language:
                 transcript += (f"\n\n(Note: they write in {language}. Don't offer or book a call and don't include "
                                "any meeting link: keep the conversation in writing.)")
+            if booking:
+                transcript += ("\n\n(Note: they sent their own booking link. Don't propose your own times and don't "
+                               "call the link automated: say you'll grab a slot through their link, plus one line on "
+                               "what you'll show on the call.)")
             decision = self.closer.decide(transcript, lead_id=lead["id"], channel="email")
             if not decision.get("reply") and not decision.get("held") \
                     and decision.get("intent") not in ("stop", "not_interested"):
@@ -1299,7 +1319,7 @@ class EmailWorker:
                                            lead_id=lead["id"], channel="email")
                 if retry.get("reply"):
                     decision = retry
-            if language:
+            if language or booking:
                 decision = without_meeting(decision)
             # logs message_in, REPLIED/DNC; the alert below replaces the closer's own (one message per reply)
             self.closer.apply_outcome(lead, text, decision, alert=False)
@@ -1309,7 +1329,7 @@ class EmailWorker:
             draft_buttons = None
             if reply and RuntimeControl().is_dry_run:
                 outcome = f"[dry run] would answer:\n{reply}"
-            elif reply and (not self.auto_reply or language):
+            elif reply and (not self.auto_reply or language or booking):
                 # Auto-replies paused (or they write in another language): you approve every answer.
                 # One tap sends the draft in the thread.
                 self.store.log_event(lead["id"], "reply_draft", {
@@ -1318,6 +1338,8 @@ class EmailWorker:
                     "meeting_link": decision.get("meeting_link", ""), "intent": decision.get("intent")}, actor="closer")
                 outcome = (f"DRAFT, not sent: they write in {language}, so no meeting link or call push, and it waits "
                            f"for you:\n{reply}") if language else f"DRAFT, not sent (auto-replies are paused):\n{reply}"
+                if booking:
+                    outcome = f"📅 They sent their own booking link, so book a slot yourself:\n{booking}\n\n{outcome}"
                 if re.search(r"\bdemos?\b", f"{text} {reply}", re.I):
                     outcome += f"\n\n🛠️ To build their free demo now, send: demo {lead['id']}"
                 if (lead.get("data") or {}).get("track") == "ai_check" \
