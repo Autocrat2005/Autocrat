@@ -1319,7 +1319,7 @@ class EmailWorker:
                                            lead_id=lead["id"], channel="email")
                 if retry.get("reply"):
                     decision = retry
-            if language or booking:
+            if language or booking or env_bool("NO_CALLS", False):
                 decision = without_meeting(decision)
             # logs message_in, REPLIED/DNC; the alert below replaces the closer's own (one message per reply)
             self.closer.apply_outcome(lead, text, decision, alert=False)

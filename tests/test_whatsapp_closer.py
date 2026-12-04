@@ -183,3 +183,44 @@ def test_prompt_uses_persona_and_honesty_rule():
     prompt = wc.build_system_prompt("hey!", {}, name="Parth")
     assert "on behalf of Parth" in prompt and "Yash" not in prompt
     assert "sincerely ask" in prompt and "empty reply" in prompt
+
+
+class SequenceRouter:
+    """Answers each call with the next canned reply (the closer's first try, then its rewrite)."""
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def complete(self, prompt, **kw):
+        self.calls.append((prompt, kw))
+        return SimpleNamespace(data=self.answers.pop(0) if len(self.answers) > 1 else self.answers[0], text="")
+
+
+def test_no_calls_prompt_keeps_everything_in_writing():
+    on = wc.build_system_prompt("hey!", {"no_calls": True})
+    assert "We don't do calls right now" in on and "want it live today?" in on and "$99 one-time" in on
+    assert "Move to a call fast" not in on and "two call times" not in on and "20 minute call" not in on
+    assert "Booking a call" not in on and "a paid yes, all in writing" in on
+    off = wc.build_system_prompt("hey!", {})
+    assert "Booking a call" in off and "two call times" in off            # calls stay available when switched on
+    assert "$99 one-time" in off                                           # the go-live step after a demo either way
+
+
+def test_call_offers_are_caught_when_calls_are_off():
+    for text in ("want to hop on a quick call this week?", "does thu 9:00 am your time work?",
+                 "happy to do a 20 min call", "let's schedule a call",
+                 "cool, send me a time that works and i'll lock it in"):
+        assert wc.call_offer_problems(text), text
+    for text in ("happy to keep it all over email", "want it live today?", "call me crazy, but this works",
+                 "totally. when would be a better time to pick this back up?"):
+        assert not wc.call_offer_problems(text), text
+
+
+def test_no_calls_rewrites_a_call_offer_and_offers_no_times(store, monkeypatch):
+    monkeypatch.setenv("NO_CALLS", "1")
+    closer, _, _ = make_closer(store, {})
+    closer._router = SequenceRouter(
+        {"reply": "love it! want to hop on a quick call tomorrow?", "intent": "interested", "hot": False},
+        {"reply": "love it! want it live on your site today? $99 one-time.", "intent": "interested", "hot": False})
+    decision = closer.decide("Them: this demo is cool", channel="email")
+    assert decision["reply"] == "love it! want it live on your site today? $99 one-time."
+    assert decision["meeting"] == "" and "Open times for a call" not in closer._router.calls[0][0]

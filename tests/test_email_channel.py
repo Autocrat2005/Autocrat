@@ -383,3 +383,19 @@ def test_no_follow_ups_for_dropped_lists(store, monkeypatch):
     assert w.stage_followups() == 1
     staged = store._conn().execute("SELECT lead_id FROM outreach WHERE kind='followup_1'").fetchall()
     assert [r[0] for r in staged] == [founder["id"]]
+
+
+def test_no_calls_means_no_invite_and_no_meeting_link(store, monkeypatch):
+    monkeypatch.setenv("NO_CALLS", "1")
+    RuntimeControl().set_run_mode("live", actor="test")
+    lead, _ = staged_email_lead(store)
+    inbox = [{"uid": "9", "from": "broker@agency.ae", "subject": "Re: quick one", "message_id": "<their3@x>",
+              "references": "", "body": "sounds good, what next?"}]
+    t = FakeTransport(inbox)
+    w = make_worker(store, t, {"reply": "great, here's the room: https://meet.jit.si/abc", "intent": "call",
+                               "hot": True, "meeting": "2026-12-08T10:00", "meeting_link": "https://meet.jit.si/abc"},
+                    auto=True)
+    w.auto_reply = False
+    w.handle_replies()
+    draft = [e for e in store.lead_events(lead["id"]) if e["type"] == "reply_draft"][-1]["payload"]
+    assert not draft["meeting"] and not draft["meeting_link"] and "jit.si" not in draft["text"]

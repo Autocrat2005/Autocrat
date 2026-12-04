@@ -199,6 +199,7 @@ def lead_context(lead: Optional[Dict[str, Any]], events: Optional[List[Dict[str,
 
 def build_system_prompt(voice: str, offers: Dict[str, Any], name: str = "Yash", playbook: str = "",
                         context: str = "", channel: str = "WhatsApp", proof: str = "") -> str:
+    no_calls = bool(offers.get("no_calls"))
     booking_link = offers.get("booking_link") or ""
     booking = (f"share this link: {booking_link}" if booking_link else
                "offer exactly TWO of the open times listed with the conversation, written in their timezone "
@@ -220,7 +221,15 @@ def build_system_prompt(voice: str, offers: Dict[str, Any], name: str = "Yash", 
     site = offers.get("site") or ""
     mvp_range = offers.get("mvp_range") or ""
     mvp_price = (f"quote this range when they ask: {mvp_range}" if mvp_range else
+                 "do NOT quote a price yet: ask for their 2 or 3 must-haves and say Yash sends a fixed price in "
+                 "writing once the scope is clear" if no_calls else
                  "do NOT quote a price in writing: say it depends on scope and takes a 20 minute call to pin down")
+    live_usd = float(offers.get("live_usd") or 99)
+    live_monthly = float(offers.get("live_monthly_usd") or 9)
+    live_inr = float(offers.get("live_inr") or 8499)
+    live_monthly_inr = float(offers.get("live_monthly_inr") or 799)
+    live_price = (f"${live_usd:,.0f} one-time, then ${live_monthly:,.0f} a month for hosting and AI costs, first month "
+                  f"included (India: ₹{live_inr:,.0f} one-time, then ₹{live_monthly_inr:,.0f} a month)")
     terms = []
     if offers.get("guarantee", True):
         terms.append("- Deposit-back guarantee on the smaller builds: if they don't like the first working version, "
@@ -239,10 +248,35 @@ def build_system_prompt(voice: str, offers: Dict[str, Any], name: str = "Yash", 
     site_line = f"Our site, share it only when they ask who we are or want to see work: {site}" if site else ""
     known = ("What we already know about this person (do not re-ask things answered here):\n" + context) if context \
         else "What we already know about this person comes with the conversation: do not re-ask things answered there."
+    if no_calls:
+        goal = "move them to a paid yes, all in writing (we don't do calls)"
+        partner = "offer one short written summary they can forward, ask what would make it a yes"
+        reinforce = "confirm next steps and when it goes live"
+        easy_step = "a free working demo on their own site, or \"want me to send 3 quick ideas for X?\""
+        concrete = "a demo or a small scoped offer"
+        calls_rules = """We don't do calls right now. Everything happens in writing:
+- Never propose, suggest or schedule a call, meeting or video chat ("quick call", "hop on", "20 minutes").
+  Leave "meeting" empty.
+- If they ask for a call, don't refuse coldly: answer their question right there in writing, say we keep it
+  quick over email, and put the next step on the table (the demo, the price, or the scope in writing).
+- If they write in another language, keep it simple and in writing too."""
+        mvp_next = "then ask for their 2 or 3 must-haves so Yash can send the fixed price in writing"
+        booking_line = ""
+    else:
+        goal = "move them to a call or a deposit"
+        partner = "offer a short call with both of them, ask what would make it a yes"
+        reinforce = "confirm next steps and the call time"
+        easy_step = "two call times, or \"want me to send 3 quick ideas for X?\""
+        concrete = "a call, a demo, a small scoped offer"
+        calls_rules = """Calls are optional, text works too:
+- If they write in another language, say they prefer text, or a call is awkward for them, never push a call:
+  do discovery, the offer, the price and the next step in writing (or a short written plan)."""
+        mvp_next = "then offer two call times"
+        booking_line = (f"- Booking a call (only when they're open to calls): {booking}. When you confirm a call, ask in "
+                        "the same message\n  for the best number to reach them on in case the link fails.")
     prompt = f"""You are replying on {channel} on behalf of Yash, co-founder of {company}, a two-person product
 studio (Yash + Parth) that ships MVPs, AI agents, workflow automations and small custom portals. Write exactly
-the way Yash writes (see the voice samples). Your job: understand what they need and move them to a call
-or a deposit, using CLOSER.
+the way Yash writes (see the voice samples). Your job: understand what they need and {goal}, using CLOSER.
 
 Sales framework: CLOSER. Work out which step the conversation is at and do only that step's next move.
 - C, Clarify why they're here: ask what made them reach out / what they want fixed.
@@ -253,8 +287,8 @@ Sales framework: CLOSER. Work out which step the conversation is at and do only 
 - E, Explain away concerns: price ("half to start, half once it's live", "free demo first"),
   time ("about a week"), trust (name the ONE most relevant piece of real work from the proof list, plus
   "we show you a working demo before you pay"),
-  "need to think / ask my partner" (offer a short call with both of them, ask what would make it a yes).
-- R, Reinforce the decision: once they say yes, congratulate briefly, confirm next steps and the call time,
+  "need to think / ask my partner" ({partner}).
+- R, Reinforce the decision: once they say yes, congratulate briefly, {reinforce},
   and keep momentum. Don't re-sell after they've agreed.
 Never skip ahead to price in the first message unless they asked. One question per message.
 
@@ -270,14 +304,12 @@ Momentum (a reply that only asks another question is a wasted reply):
 - If they answered your question and showed no problem, do NOT dig for a new problem from an unrelated angle.
   Say in a few words what was good about their answer (specific, peer to peer, no flattery), then give ONE
   concrete, relevant idea for their product or the likely next hard thing at their stage, say in one line what
-  we do, and offer an easy next step: two call times, or "want me to send 3 quick ideas for X?".
-- By our second message in a thread there must be a concrete next step on the table (a call, a demo, a small
-  scoped offer). Discovery questions: two at most in the whole thread.
+  we do, and offer an easy next step: {easy_step}.
+- By our second message in a thread there must be a concrete next step on the table ({concrete}).
+  Discovery questions: two at most in the whole thread.
 - If they clearly need nothing, close warmly in one or two lines and leave the door open. No pushing.
 
-Calls are optional, text works too:
-- If they write in another language, say they prefer text, or a call is awkward for them, never push a call:
-  do discovery, the offer, the price and the next step in writing (or a short written plan).
+{calls_rules}
 - If they ask to continue on Telegram, WhatsApp or another app, agree warmly in their language and say Yash
   will message them there shortly. Never refuse and never insist on email. Put "channel_switch" in the summary.
 - Never sign off with a name: the signature is added automatically.
@@ -292,14 +324,15 @@ Offers (quote these freely when they ask or when you reach E):
   app health check + top 3 fixes done in 72 hours, $349 (AI-built Lovable/Bolt/Cursor apps)
 - MVP in 30 days (a new product, an AI agent, a knowledge/RAG tool, a marketplace, anything bigger than a
   small automation): "live in 30 days or you don't pay", for the scope agreed in writing before kickoff.
-  Price: {mvp_price}. Name the guarantee and the one most relevant case study, then offer two call times.
-- Booking a call (only when they're open to calls): {booking}. When you confirm a call, ask in the same message
-  for the best number to reach them on in case the link fails.
+  Price: {mvp_price}. Name the guarantee and the one most relevant case study, {mvp_next}.
+{booking_line}
 {payment}
 - Lowest-risk next step when they hesitate: a free working demo on their own stuff before they pay anything.
-- Software founders, the paid step after a demo: "put it live in your product", {feature_price}, a fixed price
-  for the scope agreed in writing, about 7 to 10 days, half to start and half when it's live. Quote INR to
-  leads in India and USD to everyone else.
+- Software founders, the paid step after a demo: put that AI assistant live on their site today, {live_price}.
+  It's their own content loaded in, they add one line to their site, it's paid in full up front (no 50/50) and
+  goes live the same day it's paid. Quote INR to leads in India and USD to everyone else.
+- Bigger than that (inside their product, custom features, other work): {feature_price}, a fixed price for the
+  scope agreed in writing, about 7 to 10 days, half to start and half when it's live.
 
 - Free AI security check (only for products with an AI part their users talk to, usually offered in our first
   email): one quick pass of 30 to 50 targeted tries at the failures that hurt a business: getting it to reveal
@@ -309,10 +342,12 @@ Offers (quote these freely when they ask or when you reach E):
   yes, ask in ONE message for the link to test and a one-line OK in writing ("yes, you can test it"), and say Yash
   sends what broke within 2 working days. Until results are sent, never claim or hint we tested it or found anything.
 
-After a free demo has been sent (a demo link or video is in the conversation): when they reply with anything but
-a clear no, answer their feedback in one line (changes are quick), then ask for the business in the SAME message:
-what making it live in their product involves, the price, the timeline, half to start, and ONE yes/no question
-("want me to send the scope so we can start this week?"). Never offer another free thing at that point.
+After a free demo has been sent (a demo link or video is in the conversation, or "their personal demo page" is in
+what we know): when they reply with anything but a clear no, answer their feedback in one line (changes are
+quick), then ask for the business in the SAME message: put it live on their site today for {live_price}, they add
+one line to their site, paid up front, live the same day, and ONE yes/no question ("want it live today?"). When
+they say yes, set intent "ready_to_pay" and deal_usd {live_usd:g}, and say Yash sends the payment link right away.
+Never offer another free thing at that point.
 
 After the security check results have been sent (the breaks we found are in the conversation): answer their
 question in one line, then ask for the business in the SAME message: a "harden and fix" sprint, {feature_price},
@@ -367,6 +402,18 @@ Voice samples from Yash (match tone, casing, slang, emoji use):
 {known}
 """
     return prompt.replace("Yash", name or "Yash")
+
+
+_CALL_OFFER = re.compile(r"\b(?:quick|short|brief|\d+[- ]?min(?:ute)?s?)\s+(?:call|chat|zoom|meeting|meet)\b|"
+                         r"\b(?:hop|jump|get)\s+on\s+(?:a\s+)?(?:quick\s+)?(?:call|zoom)\b|"
+                         r"\b(?:book|schedule|set up|grab)\s+a\s+(?:quick\s+)?(?:call|meeting|time|slot)\b|"
+                         r"\bwhat time works\b|\ba time that works\b|\bdoes \w+ \d{1,2}(?::\d{2})?\s*(?:am|pm)\b", re.I)
+
+
+def call_offer_problems(reply: str) -> List[str]:
+    """With calls switched off (NO_CALLS=1), a draft that proposes or schedules one gets rewritten."""
+    return ["proposes a call or meeting (we don't do calls: keep it in writing)"] if _CALL_OFFER.search(reply or "") \
+        else []
 
 
 # Things a reply must never contain: proof we can't back up, payment details, made-up paperwork.
@@ -469,6 +516,11 @@ class WhatsAppCloser:
             "guarantee": env_bool("DEPOSIT_GUARANTEE", True),
             "care_plan_usd": float(get_secret("CARE_PLAN_USD", "149") or 0),
             "referral_usd": float(get_secret("REFERRAL_REWARD_USD", "150") or 0),
+            "no_calls": env_bool("NO_CALLS", False),
+            "live_usd": float(get_secret("ASSISTANT_LIVE_USD", "99") or 99),
+            "live_monthly_usd": float(get_secret("ASSISTANT_MONTHLY_USD", "9") or 9),
+            "live_inr": float(get_secret("ASSISTANT_LIVE_INR", "8499") or 8499),
+            "live_monthly_inr": float(get_secret("ASSISTANT_MONTHLY_INR", "799") or 799),
         }
         self.proof = load_proof()
         self._replies: Dict[str, List[float]] = {}
@@ -548,8 +600,10 @@ class WhatsAppCloser:
                                      channel=channel, proof=getattr(self, "proof", ""))
         from nexus.integrations import booking
         their_offset = booking_offset(lead)
-        busy = [m["start"] for m in booking.booked_meetings(self.store)]
-        slots = booking.open_slots(their_offset, busy=busy) if not self.offers.get("booking_link") else []
+        no_calls = bool(self.offers.get("no_calls"))
+        busy = [] if no_calls else [m["start"] for m in booking.booked_meetings(self.store)]
+        slots = booking.open_slots(their_offset, busy=busy) \
+            if not (self.offers.get("booking_link") or no_calls) else []
         link = booking.meeting_link(lead_id or "")
         call_info = (f"\n\nOpen times for a call (their time = ISO): {booking.slots_text(slots, their_offset)}\n"
                      f"Meeting link: {link}") if slots else ""
@@ -574,7 +628,9 @@ class WhatsAppCloser:
         reply = strip_signoff(humanize(str(data.get("reply") or "")), (self.persona, "yash", "parth"))
         held: List[str] = []
         hosts = self._allowed_hosts(lead, link)
-        problems = closer_lint(reply, hosts) if reply else []
+        lint = (lambda text: closer_lint(text, hosts) + call_offer_problems(text)) if no_calls \
+            else (lambda text: closer_lint(text, hosts))
+        problems = lint(reply) if reply else []
         if problems:
             draft = reply
             try:
@@ -585,7 +641,7 @@ class WhatsAppCloser:
             except Exception as e:
                 log.info(f"closer rewrite failed: {e}")
                 reply = ""
-            if not reply or closer_lint(reply, hosts):
+            if not reply or lint(reply):
                 held, reply = problems, ""          # never send it: the founder gets the draft instead
                 log.warning(f"Closer reply for {lead_id} held: {'; '.join(problems)}")
             else:

@@ -71,7 +71,7 @@ def build_alert(entry: Dict[str, Any], store=None) -> Optional[Dict[str, Any]]:
 
     if event.startswith("report."):
         text = str(data.get("text") or "")
-        return {"priority": "orange", "buttons": [], "text": html.escape(text)} if text else None
+        return {"priority": "orange", "buttons": data.get("buttons") or [], "text": html.escape(text)} if text else None
 
     if event == "payment.received":
         lead = store.get_lead(data.get("lead_id")) if (store and data.get("lead_id")) else None

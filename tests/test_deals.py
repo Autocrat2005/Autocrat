@@ -155,3 +155,67 @@ def test_hiring_posts_alert_red_and_urgent(store):
     alert = build_alert({"event": "lead.transition", "data": {"to": "STAGED", "lead_id": lead["id"],
                                                               "payload": {"outreach_id": out["id"]}}}, store=store)
     assert alert["priority"] == "red" and alert["text"].startswith("⚡ HIRING POST")
+
+
+def test_demo_hand_over_asks_for_the_small_paid_yes_in_writing(store):
+    lead, _ = store.upsert_lead(source="launch_boards", dedupe_key="d1", name="Maya Ortiz", company="Shiftly",
+                                contact="maya@shiftly.example", market="US",
+                                data={"website": "https://www.shiftly.example/"})
+    text = deals.demo_offer_text(store.get_lead(lead["id"]), "https://ask.example/?k=abc", "https://ask.example/v.mp4",
+                                 ("how do refunds work?",))
+    assert text.startswith("hey Maya, here it is, built on your own site: https://ask.example/?k=abc")
+    assert "live on shiftly.example today: $99 one-time" in text and "$9 a month" in text
+    assert 'like "how do refunds work?"' in text and text.endswith("want it live today?")
+    assert "call" not in text.lower()
+    india, _ = store.upsert_lead(source="launch_boards", dedupe_key="d2", company="Sutra", contact="hi@sutra.example",
+                                 market="India")
+    assert "₹8,499 one-time" in deals.demo_offer_text(store.get_lead(india["id"]), "https://x.example")
+
+
+def test_a_built_demo_is_drafted_in_their_thread_and_one_tap_sends_it(store):
+    RuntimeControl().set_run_mode("live", actor="test")
+    t = RecentTransport()
+    w = worker(store, t)
+    lead, opener = sent_lead(store, w, t)
+    assert deals.stage_demo_offer(store, lead["id"], "https://ask.example/?k=abc", examples=("q?",))
+    fresh = store.get_lead(lead["id"])
+    assert fresh["data"]["demo_url"] == "https://ask.example/?k=abc"
+    note = w.send_reply_draft(lead["id"], actor="test")
+    assert note.startswith("📤 Sent")
+    sent = t.sent[-1]
+    assert "https://ask.example/?k=abc" in sent["body"] and "want it live today?" in sent["body"]
+    assert sent["subject"].lower().startswith("re:") and sent["in_reply_to"]
+    no_thread, _ = store.upsert_lead(source="x", dedupe_key="n1", contact="nobody@none.example")
+    assert deals.stage_demo_offer(store, no_thread["id"], "https://ask.example/?k=z") == ""   # nothing emailed yet
+
+
+def test_small_invoices_read_as_paying_in_full_not_a_deposit():
+    lead = {"name": "Maya", "company": "Shiftly", "contact": "maya@shiftly.example"}
+    full = deals.payment_email(lead, 99, "USD", "WR-2026-0010", total=99)
+    assert "here's the invoice so i can get it live" in full and "deposit" not in full
+    assert "get it live the same day" in full
+    part = deals.payment_email(lead, 625, "USD", "WR-2026-0011", total=1250)
+    assert "deposit to lock in your build slot" in part and "kickoff plan" in part
+
+
+def test_demo_report_carries_its_send_buttons():
+    from nexus.integrations.telegram_alerts import build_alert
+    buttons = [[{"text": "📤 Send demo + offer", "callback_data": "rs:abc"}]]
+    alert = build_alert({"event": "report.demo", "data": {"text": "✅ Demo ready", "buttons": buttons}})
+    assert alert["buttons"] == buttons and "Demo ready" in alert["text"]
+
+
+def test_going_live_drafts_the_one_line_install_email_in_their_thread(store):
+    RuntimeControl().set_run_mode("live", actor="test")
+    t = RecentTransport()
+    w = worker(store, t)
+    lead, _ = sent_lead(store, w, t)
+    snippet = '<script src="https://ask-saas-demo.pages.dev/widget.js" defer></script>'
+    text = deals.stage_live_email(store, lead["id"], "Saas", snippet, "https://ask-saas-demo.pages.dev")
+    assert snippet in text and 'an "Ask Saas" button' in text and "</body>" in text
+    assert "call" not in text.lower()
+    fresh = store.get_lead(lead["id"])
+    assert fresh["data"]["live_snippet"] == snippet
+    assert any(e["type"] == "went_live" for e in store.lead_events(lead["id"]))
+    assert w.send_reply_draft(lead["id"], actor="test").startswith("📤 Sent")
+    assert snippet in t.sent[-1]["body"]

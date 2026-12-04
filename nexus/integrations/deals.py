@@ -75,6 +75,107 @@ def email_of(lead: Dict[str, Any]) -> str:
     return str(data.get("email") or "").strip()
 
 
+# ── the AI help assistant, live on their site (the paid step after a free demo) ──
+
+def assistant_prices(market: str = "") -> Tuple[str, str]:
+    """(setup, monthly) as written to the prospect: rupees for leads in India, dollars for everyone else."""
+    if (market or "").strip().lower().startswith("india"):
+        setup = float(get_secret("ASSISTANT_LIVE_INR", "8499") or 8499)
+        monthly = float(get_secret("ASSISTANT_MONTHLY_INR", "799") or 799)
+        return f"₹{setup:,.0f}", f"₹{monthly:,.0f}"
+    setup = float(get_secret("ASSISTANT_LIVE_USD", "99") or 99)
+    monthly = float(get_secret("ASSISTANT_MONTHLY_USD", "9") or 9)
+    return f"${setup:,.0f}", f"${monthly:,.0f}"
+
+
+def demo_offer_text(lead: Dict[str, Any], link: str, video_url: str = "", examples: Tuple[str, ...] = ()) -> str:
+    """The email that hands over their free demo and asks for the small paid yes. No call: it's all in writing."""
+    from urllib.parse import urlparse
+    data = lead.get("data") or {}
+    site = (urlparse(str((data.get("site_check") or {}).get("url") or data.get("website") or "")).hostname
+            or "").removeprefix("www.")
+    setup, monthly = assistant_prices(lead.get("market") or "")
+    hi = f"hey {first_name(lead)}, here it is" if first_name(lead) else "hey, here it is"
+    lines = [f"{hi}, built on your own site: {link}", "(the link is just for you, so the page stays out of google.)"]
+    if video_url:
+        lines.append(f"short walkthrough video: {video_url}")
+    if examples:
+        lines.append(f"try asking it something your users ask, like \"{examples[0]}\"")
+    lines += ["", f"if you like it, i can put it live on {site or 'your site'} today: {setup} one-time to set it up "
+                  f"with your content loaded, then {monthly} a month for hosting and AI costs, first month included. "
+                  "you just add one line to your site.", "", "want it live today?"]
+    return "\n".join(lines)
+
+
+def _thread_head(store, lead: Dict[str, Any]) -> Dict[str, str]:
+    """To, subject and threading headers for a new email in the lead's existing thread ({} if there's none)."""
+    to = email_of(lead)
+    if not to:
+        return {}
+    events = store.lead_events(lead["id"])
+    last_draft = next(((e.get("payload") or {}) for e in reversed(events) if e["type"] == "reply_draft"), {})
+    if last_draft.get("subject"):
+        head = {k: last_draft.get(k, "") for k in ("to", "subject", "in_reply_to", "references")}
+    else:
+        outs = [(e.get("payload") or {}) for e in events
+                if e["type"] == "message_out" and (e.get("payload") or {}).get("channel", "email") == "email"]
+        if not outs:
+            return {}
+        subject = outs[0].get("subject") or "quick one"
+        head = {"to": to, "subject": subject if subject.lower().startswith("re:") else f"Re: {subject}",
+                "in_reply_to": outs[-1].get("message_id", ""), "references": outs[0].get("message_id", "")}
+    head["to"] = head.get("to") or to
+    return head
+
+
+def _stage(store, lead_id: str, head: Dict[str, str], text: str, intent: str, actor: str) -> None:
+    store.log_event(lead_id, "reply_draft", {**head, "text": text, "meeting": "", "meeting_link": "",
+                                             "intent": intent}, actor=actor)
+
+
+def stage_demo_offer(store, lead_id: str, link: str, video_url: str = "", examples: Tuple[str, ...] = ()) -> str:
+    """Save the demo on the lead and draft the email that sends it, with the go-live price, in their thread.
+    Telegram's 'send' button then sends it in one tap. Returns the drafted text ('' when there's no email thread)."""
+    lead = store.get_lead(lead_id)
+    if not lead:
+        return ""
+    data = {**(lead.get("data") or {}), "demo_url": link, **({"demo_video": video_url} if video_url else {})}
+    lead = store.update_lead_fields(lead_id, data=data) or {**lead, "data": data}
+    head = _thread_head(store, lead)
+    if not head:
+        return ""
+    text = demo_offer_text(lead, link, video_url, tuple(examples or ()))
+    _stage(store, lead_id, head, text, "demo", "proto_forge")
+    return text
+
+
+def live_install_text(lead: Dict[str, Any], name: str, snippet: str) -> str:
+    """The email that hands over the one line once it's live on their site."""
+    hi = f"hey {first_name(lead)}, it's live 🎉" if first_name(lead) else "hey, it's live 🎉"
+    return "\n".join([
+        f"{hi} add this one line to your site, just before </body>:", "", snippet, "",
+        f"that's it: an \"Ask {name}\" button shows up at the bottom right of every page. it only answers from your "
+        "own pages, and if something isn't covered it says so instead of guessing.", "",
+        "on webflow, framer, wordpress or shopify it goes in the site-wide custom code (footer) setting. want me to "
+        "tweak anything, like the button colour or which pages it reads?"])
+
+
+def stage_live_email(store, lead_id: str, name: str, snippet: str, site: str = "") -> str:
+    """Record that it's live and draft the install email in their thread (one tap in Telegram sends it)."""
+    lead = store.get_lead(lead_id)
+    if not lead:
+        return ""
+    data = {**(lead.get("data") or {}), "live_snippet": snippet, **({"live_site": site} if site else {})}
+    lead = store.update_lead_fields(lead_id, data=data) or {**lead, "data": data}
+    store.log_event(lead_id, "went_live", {"site": site, "snippet": snippet}, actor="proto_forge")
+    head = _thread_head(store, lead)
+    if not head:
+        return ""
+    text = live_install_text(lead, name, snippet)
+    _stage(store, lead_id, head, text, "live", "proto_forge")
+    return text
+
+
 def _payload(e: Dict[str, Any]) -> Dict[str, Any]:
     p = e.get("payload")
     if isinstance(p, str):
@@ -136,11 +237,13 @@ def payment_email(lead: Dict[str, Any], amount: float, currency: str, invoice_no
                   scope: str = "", signature: str = "Yash") -> str:
     hi = f"hey {first_name(lead)}," if first_name(lead) else "hey,"
     pct = deposit_pct()
-    lines = [hi, "", "great, excited to get going on this. here's the deposit to lock in your build slot:", "",
-             f"invoice {invoice_no}"]
+    deposit = bool(total) and pct < 100 and abs(total * pct / 100.0 - amount) < 0.01
+    intro = ("great, excited to get going on this. here's the deposit to lock in your build slot:" if deposit else
+             "great, here's the invoice so i can get it live for you:")
+    lines = [hi, "", intro, "", f"invoice {invoice_no}"]
     if scope:
         lines.append(f"for: {scope}")
-    if total and abs(total * pct / 100.0 - amount) < 0.01 and pct < 100:
+    if deposit:
         lines += [f"total: {money(total, currency)}", f"deposit now ({pct:g}%): {money(amount, currency)}",
                   "the rest once it's live and you're happy with it."]
     else:
@@ -148,7 +251,8 @@ def payment_email(lead: Dict[str, Any], amount: float, currency: str, invoice_no
     lines += ["", "how to pay:", *payment_lines(), ""]
     if env_bool("DEPOSIT_GUARANTEE", True):
         lines += ["our promise: if you don't like the first working version, you get this back in full.", ""]
-    lines += ["as soon as it lands i'll send the kickoff plan the same day.", "", signature]
+    lines += ["as soon as it lands i'll send the kickoff plan the same day." if deposit else
+              "as soon as it lands i'll get it live the same day.", "", signature]
     return "\n".join(lines)
 
 
